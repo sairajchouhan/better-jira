@@ -70,6 +70,11 @@ const scheme = appScheme(app.isPackaged);
 const origin = appOrigin(scheme);
 const FLUSH_TIMEOUT_MS = 3_000;
 const appSignal = new AbortController();
+const traceStartup = process.env.LOCALBOARD_TRACE_STARTUP === "1";
+const startupMark = (stage: string) => {
+  if (traceStartup) console.error(`[startup] ${stage} ${Math.round(process.uptime() * 1000)}ms`);
+};
+startupMark("main-loaded");
 // Bun inlines __dirname at build time, so locate the built shell at runtime.
 // Unpacked runs point Electron at main.cjs; packaged apps keep it in dist/.
 const shellDir = () => app.isPackaged ? join(app.getAppPath(), "dist") : app.getAppPath();
@@ -168,7 +173,9 @@ function devBunFlags(): string[] {
 // --- Backend supervision (T3 DesktopBackendManager: restart 500 ms → 10 s) ---
 
 async function launchBackend(): Promise<void> {
+  startupMark("backend-start");
   const next = await startBackend(backendOptions());
+  startupMark("backend-ready");
   if (quitting) {
     await next.close();
     return;
@@ -255,6 +262,7 @@ function activate() {
 const TRAFFIC_LIGHTS = { x: 18, y: 23 };
 
 function createWindow(): BrowserWindow {
+  startupMark("window-create");
   const saved = windowState.read();
   const bounds = initialBounds(saved.bounds, displays());
   const next = new BrowserWindow({
@@ -272,6 +280,7 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      ...(traceStartup ? { additionalArguments: ["--localboard-trace-startup"] } : {}),
     },
   });
   window = next;
@@ -372,6 +381,7 @@ function createWindow(): BrowserWindow {
   });
 
   next.once("ready-to-show", () => {
+    startupMark("window-ready-to-show");
     if (saved.maximized) next.maximize();
     next.show();
     readState();
@@ -534,6 +544,15 @@ function handle(channel: string, operation: (event: IpcMainInvokeEvent, payload:
 }
 
 function registerIpc() {
+  if (traceStartup) handle("localboard:startup-trace", (_event, payload) => {
+    if (typeof payload !== "object" || payload === null) return;
+    const report = payload as { elapsed?: unknown; resources?: unknown };
+    if (typeof report.elapsed !== "number" || !Number.isFinite(report.elapsed) || !Array.isArray(report.resources)) return;
+    const resources = report.resources.filter((item): item is { stage: string; start: number; end: number } =>
+      typeof item === "object" && item !== null && ["client", "boards", "views", "user-state", "issues", "board-page"].includes(item.stage) &&
+      typeof item.start === "number" && Number.isFinite(item.start) && typeof item.end === "number" && Number.isFinite(item.end));
+    startupMark(`first-ticket renderer=${Math.round(report.elapsed)}ms resources=${JSON.stringify(resources)}`);
+  });
   handle(DESKTOP_SERVER_INFO, () => {
     if (!backend || !listener) throw new Error("The LocalBoard server is restarting.");
     return backend.readiness;
@@ -635,6 +654,7 @@ if (primary) {
   process.once("SIGTERM", () => app.quit());
 
   void app.whenReady().then(async () => {
+    startupMark("electron-ready");
     powerMonitor.on("resume", () => retryFailedLoad?.());
     if (appSignal.signal.aborted) return;
     // A development shell wears the amber icon so it never passes for the installed app.

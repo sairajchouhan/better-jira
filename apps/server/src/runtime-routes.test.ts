@@ -723,6 +723,8 @@ test("sprint mutations obey the write gate and reach the journal with a stable r
 
 test("local search validates requests and returns only revisioned keys or a fallback status", async () => {
   const deps = makeDeps();
+  let stop: (() => Promise<void>) | undefined;
+  deps.onStop = (callback) => { stop = callback; };
   const calls: unknown[] = [];
   deps.issues.localSearch = async (query) => {
     calls.push(query);
@@ -737,11 +739,14 @@ test("local search validates requests and returns only revisioned keys or a fall
   expect((await routes["/api/local-search"].GET(localRequest("/api/local-search?revision=8"))).status).toBe(409);
   deps.issues.localSearch = undefined;
   expect((await routes["/api/local-search"].GET(localRequest("/api/local-search?revision=7"))).status).toBe(404);
+  await stop?.();
   deps.writeDb.close();
 });
 
 test("board pages validate the request and preserve stale-revision fallback", async () => {
   const deps = makeDeps();
+  let stop: (() => Promise<void>) | undefined;
+  deps.onStop = (callback) => { stop = callback; };
   const page = { revision: 7, total: 0, issues: [] };
   deps.issues.boardPage = query => query.revision === 7 ? page : null;
   const post = createRuntimeRoutes(deps)["/api/board-page"].POST;
@@ -751,5 +756,6 @@ test("board pages validate the request and preserve stale-revision fallback", as
   expect(await (await read(7)).json()).toEqual(page);
   expect(await (await read(6)).json()).toBeNull();
   expect((await read(7, 513)).status).toBe(400);
+  await stop?.();
   deps.writeDb.close();
 });

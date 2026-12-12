@@ -53,3 +53,23 @@ const desktopBridge: DesktopBridge = {
   installUpdate: () => ipcRenderer.invoke(DESKTOP_UPDATE_INSTALL),
 };
 contextBridge.exposeInMainWorld("desktopBridge", desktopBridge);
+
+if (process.argv.includes("--localboard-trace-startup")) {
+  window.addEventListener("DOMContentLoaded", () => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[role="row"][data-key]')) return;
+      observer.disconnect();
+      requestAnimationFrame(() => {
+        const allowed = new Set(["client", "boards", "views", "user-state", "issues", "board-page"]);
+        const resources = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).flatMap((entry) => {
+          const path = new URL(entry.name).pathname;
+          const stage = path.startsWith("/api/") ? path.slice(5) : "";
+          return allowed.has(stage) ? [{ stage, start: Math.round(entry.startTime), end: Math.round(entry.responseEnd) }] : [];
+        });
+        void ipcRenderer.invoke("localboard:startup-trace", { elapsed: performance.now(), resources }).catch(() => {});
+      });
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(() => observer.disconnect(), 30_000);
+  }, { once: true });
+}
